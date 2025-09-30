@@ -1,0 +1,101 @@
+//Room cold temp = 66.5. see line 55
+#include <spark-dallas-temperature.h>
+#include <OneWire.h>
+
+#define ONE_WIRE_BUS_1 D1
+
+OneWire oneWire_1(ONE_WIRE_BUS_1);
+DallasTemperature sensors_1(&oneWire_1);
+
+int relay1 = D5;
+int relay2 = D6;
+
+unsigned long lastActionTime = 0; // Time of last window action
+unsigned long lastTempPublish = 0; // Time of last temperature publish
+unsigned long coldWindowCloseStart = 0; // Time when windows were closed due to cold
+bool windowsClosedDueToCold = false; // Track if windows are in cold-closed state
+
+const unsigned long ACTION_INTERVAL = 1000UL * 60 * 40; // 40 minutes between open/close actions
+const unsigned long TEMP_PUBLISH_INTERVAL = 1000UL * 60 * 6; // 6 minutes for temp publish
+const unsigned long COLD_CLOSE_DURATION = 1000UL * 60 * 35; // 35 minutes for cold close
+
+void setup() {
+    Particle.subscribe("handleOpenWindows", handleOpenWindows);
+    Particle.subscribe("handleCloseWindows", handleCloseWindows);
+    Particle.subscribe("CloseMasterBedroomWindows", handleCloseLivingroomWindows); // Verify event name
+    pinMode(relay1, OUTPUT);
+    pinMode(relay2, OUTPUT);
+    digitalWrite(relay1, LOW); // Windows closed initially
+    digitalWrite(relay2, LOW);
+    sensors_1.begin();
+}
+
+void Room_Cold(float temperature) {
+    digitalWrite(relay1, LOW); // Close windows
+    digitalWrite(relay2, LOW);
+    Particle.publish("Livingroom Windows", "Windows closed due to low temperature: " + String(temperature, 1) + "°F", PRIVATE);
+    lastActionTime = millis(); // Update last action time
+    coldWindowCloseStart = millis(); // Start cold close timer
+    windowsClosedDueToCold = true; // Set cold-closed state
+}
+
+void loop() {
+    unsigned long currentTime = millis();
+
+    // Publish temperature every 6 minutes
+    if (currentTime - lastTempPublish >= TEMP_PUBLISH_INTERVAL) {
+        sensors_1.requestTemperatures();
+        float Tmeter = sensors_1.getTempFByIndex(0);
+        unsigned long timeSinceLastAction = (lastActionTime == 0) ? 0 : (currentTime - lastActionTime) / 60000UL;
+        String timeString = (lastActionTime == 0) ? "No prior action" : String(timeSinceLastAction) + " minutes since last action";
+        Particle.publish("Livingroom Windows", "Temperature: " + String(Tmeter, 1) + "°F, " + timeString, PRIVATE);
+        lastTempPublish = currentTime;
+
+        // Check if temperature is too cold and action is allowed
+        if (Tmeter >= 54 && Tmeter <= 67.9 && canPerformAction() && !windowsClosedDueToCold) { 
+            Room_Cold(Tmeter);
+        }
+    }
+
+    // Reopen windows after 35 minutes if closed due to cold
+    if (windowsClosedDueToCold && (currentTime - coldWindowCloseStart >= COLD_CLOSE_DURATION)) {
+        if (canPerformAction()) {
+            digitalWrite(relay1, HIGH); // Reopen windows
+            digitalWrite(relay2, HIGH);
+            Particle.publish("Livingroom Windows", "Windows reopened after cold close", PRIVATE);
+            lastActionTime = currentTime;
+            windowsClosedDueToCold = false; // Reset cold-closed state
+        }
+    }
+}
+
+bool canPerformAction() {
+    return (millis() - lastActionTime >= ACTION_INTERVAL);
+}
+
+void handleOpenWindows(const char *event, const char *data) {
+    if (canPerformAction() && !windowsClosedDueToCold) {
+        digitalWrite(relay1, HIGH); // Open windows
+        digitalWrite(relay2, HIGH);
+        Particle.publish("Livingroom Windows", "Windows opened via event", PRIVATE);
+        lastActionTime = millis();
+    }
+}
+
+void handleCloseLivingroomWindows(const char *event, const char *data) {
+    if (canPerformAction() && !windowsClosedDueToCold) {
+        digitalWrite(relay1, LOW); // Close windows
+        digitalWrite(relay2, LOW);
+        Particle.publish("Livingroom Windows", "Windows closed via event", PRIVATE);
+        lastActionTime = millis();
+    }
+}
+
+void handleCloseWindows(const char *event, const char *data) {
+    if (canPerformAction() && !windowsClosedDueToCold) {
+        digitalWrite(relay1, LOW); // Close windows
+        digitalWrite(relay2, LOW);
+        Particle.publish("Livingroom Windows", "Windows closed via general event", PRIVATE);
+        lastActionTime = millis();
+    }
+}
